@@ -628,9 +628,17 @@ class Wheel {
         const arcStart = startAngle + slice * padFrac;
         const arcEnd = endAngle - slice * padFrac;
 
+        // 判断整个扇区是否落在下半圈（需要翻转 180° 保持字正）
+        // 翻转后字符的本地 x 轴方向反了，必须倒序落字，否则文字会左右颠倒（黄沙 → 沙黄）
+        const midAngle = (arcStart + arcEnd) / 2;
+        const midRot = midAngle + Math.PI / 2;
+        const flipped = midRot > Math.PI / 2 && midRot < Math.PI * 1.5;
+
         chars.forEach((ch, idx) => {
-            // 中间对齐：如果 3 个字符，idx 分别落在 0.25 / 0.5 / 0.75 位置
-            const t = total === 1 ? 0.5 : (idx + 0.5) / total;
+            // 中间对齐：如果 3 个字符，分别落在 0.25 / 0.5 / 0.75 位置
+            // 下半圈翻转后需要按反序定位，保证读起来仍是左 → 右
+            const orderIdx = flipped ? total - 1 - idx : idx;
+            const t = total === 1 ? 0.5 : (orderIdx + 0.5) / total;
             const angle = arcStart + (arcEnd - arcStart) * t;
             const tx = cx + Math.cos(angle) * textR;
             const ty = cy + Math.sin(angle) * textR;
@@ -640,7 +648,7 @@ class Wheel {
             // 切向：垂直方向指向圆心（让字头朝转盘外、脚朝圆心）
             let rot = angle + Math.PI / 2;
             // 下方扇区（右下到左下）翻转 180°，避免倒字
-            if (rot > Math.PI / 2 && rot < Math.PI * 1.5) rot += Math.PI;
+            if (flipped) rot += Math.PI;
             ctx.rotate(rot);
             ctx.fillText(ch, 0, 0);
             ctx.restore();
@@ -952,6 +960,8 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!banner || !slot) return false;
         // 如果 banner 还不在 slot 里，移动
         if (!slot.contains(banner)) slot.appendChild(banner);
+        // banner 存在时恢复容器显示
+        slot.style.display = '';
         // 清 banner.js 硬写的 fixed + 尺寸（CSS 层会覆盖剩下的）
         banner.style.position = 'static';
         banner.style.bottom = 'auto';
@@ -967,12 +977,15 @@ document.addEventListener('DOMContentLoaded', () => {
         const slot = document.querySelector('.bottom-banner');
         if (slot && !slot.querySelector('.kao-banner')) slot.style.display = 'none';
     };
-    if (!moveBannerIntoDrawer()) {
-        const mo = new MutationObserver(() => { if (moveBannerIntoDrawer()) { mo.disconnect(); } });
-        mo.observe(document.body, { childList: true, subtree: true });
-        // 4s 后还没抓到 banner → 认为 banner.js 加载失败（adblock/网络），隐藏空容器
-        setTimeout(() => { mo.disconnect(); hideEmptySlot(); }, 4000);
-    }
+    // 先尝试立即收回；若暂无 banner 则隐藏空容器
+    if (!moveBannerIntoDrawer()) hideEmptySlot();
+    // 常驻监听：banner.js 可能会周期性把自己重新 append 回 body 根部，
+    // 每次都要立刻收回抽屉，否则会以 fixed 横幅的形式每隔几秒闪现一次。
+    // 只监听直接子节点变化，配合 slot.contains 判断，不会造成死循环。
+    const bannerObserver = new MutationObserver(() => { moveBannerIntoDrawer(); });
+    bannerObserver.observe(document.body, { childList: true, subtree: true });
+    // 4s 后仍没有 banner → 认为加载失败（adblock/网络），隐藏空容器（监听继续保留）
+    setTimeout(hideEmptySlot, 4000);
     // 额外保险：监听 banner.js 的 script 加载错误
     document.addEventListener('error', (e) => {
         const tgt = e.target;
@@ -1145,8 +1158,12 @@ document.addEventListener('DOMContentLoaded', () => {
     if (tpl && templates[tpl]) wheel.loadTemplate(tpl);
 
     // 响应窗口大小变化
-    let resizeTimer;
+    // 转盘尺寸由 wheelSize 固定决定，与视口无关；键盘弹起只会改变高度，
+    // 这里只在宽度真正变化（如横竖屏切换）时才重绘，避免输入时反复重绘闪烁。
+    let resizeTimer, lastViewportWidth = window.innerWidth;
     window.addEventListener('resize', () => {
+        if (window.innerWidth === lastViewportWidth) return;
+        lastViewportWidth = window.innerWidth;
         clearTimeout(resizeTimer);
         resizeTimer = setTimeout(() => { wheel.setupCanvas(); wheel.draw(); }, 200);
     });
